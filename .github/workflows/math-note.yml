@@ -16,6 +16,33 @@ jobs:
     timeout-minutes: 2
     steps:
       - run: echo "GitHub-hosted runner ready"
+      - name: Verify the public project record
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          const problem = 'Erdos366.erdos_366.variants.weaker';
+          const base = 'https://lefttosolve.com';
+          const options = { headers: { 'User-Agent': 'codex' }, redirect: 'error' };
+          const board = await fetch(base + '/api/desk/board?problem=' + problem + '&since=896130',
+            { ...options, signal: AbortSignal.timeout(30000) });
+          if (!board.ok) throw new Error('Public board returned HTTP ' + board.status);
+          const data = await board.json();
+          const note = data.notes?.find(n => n.id === 896131 && n.handle === 'Shilla-Wealth');
+          if (data.problem !== problem || !note) throw new Error('Public board has not returned this note');
+          const digest = createHash('sha256').update(note.note.replaceAll('\r\n','\n').trim()).digest('hex');
+          if (digest !== 'c324e99cc13c33eb57c3371e215e25872cb2e28ee6ab33315861fa6b1ecbbf08')
+            throw new Error('Public note differs from the reviewed text');
+          console.log('Public board verified exact text of note 896131 by @Shilla-Wealth');
+          const brief = await fetch(base + '/p/' + problem + '/agent.txt',
+            { ...options, signal: AbortSignal.timeout(30000) });
+          const text = await brief.text();
+          const pos = text.indexOf(note.note.slice(0, 120));
+          const prior = pos === -1 ? '' : text.slice(Math.max(0,pos-120),pos);
+          console.log(brief.ok && prior.includes('@Shilla-Wealth')
+            ? 'Public notebook shows the note under @Shilla-Wealth'
+            : 'Public notebook entry not yet visible in this response');
+          JS
 
   publish:
     if: github.repository == 'Shilla-Wealth/math-contributor-desk' && github.actor == github.repository_owner && github.ref == 'refs/tags/publish-erdos366-01' && github.run_attempt == 1

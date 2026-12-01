@@ -1,0 +1,84 @@
+name: Math note
+on:
+  push:
+    branches: [main]
+    tags: [publish-erdos366-01]
+
+permissions: {}
+concurrency:
+  group: math-note-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    if: github.repository == 'Shilla-Wealth/math-contributor-desk' && github.actor == github.repository_owner && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "GitHub-hosted runner ready"
+
+  publish:
+    if: github.repository == 'Shilla-Wealth/math-contributor-desk' && github.actor == github.repository_owner && github.ref == 'refs/tags/publish-erdos366-01' && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Deliver reviewed research note
+        env:
+          SEALED_REQUEST: ${{ secrets.ERDOS366_REQUEST }}
+        shell: bash
+        run: |
+          node --input-type=module <<'JS'
+          import { createHash } from 'node:crypto';
+          import { setTimeout as wait } from 'node:timers/promises';
+          const problem = 'Erdos366.erdos_366.variants.weaker';
+          const expected = 'c324e99cc13c33eb57c3371e215e25872cb2e28ee6ab33315861fa6b1ecbbf08';
+          class DeskError extends Error {}
+
+          async function request(op, params, method = 'GET', note) {
+            const url = new URL('/api/desk/' + op, 'https://lefttosolve.com');
+            url.search = new URLSearchParams(params).toString();
+            const headers = { 'User-Agent': 'codex', Accept: 'application/json' };
+            if (note !== undefined) headers['Content-Type'] = 'text/plain; charset=utf-8';
+            const response = await fetch(url, { method, headers, body: note,
+              credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(30000) });
+            if (response.status !== 200) throw new DeskError(op + ' returned HTTP ' + response.status);
+            return await response.json();
+          }
+
+          async function publish() {
+            const payload = JSON.parse(process.env.SEALED_REQUEST);
+            const note = payload.note.replaceAll('\r\n', '\n').trim();
+            if (payload.problem !== problem || createHash('sha256').update(note).digest('hex') !== expected)
+              throw new DeskError('Request does not match the reviewed note');
+            const assignment = await request('next', {
+              handle: process.env.GITHUB_REPOSITORY_OWNER, agent: 'codex', event: '0', problem, exact: '1'
+            });
+            const lease = assignment.lease;
+            if (assignment.degraded || typeof lease !== 'string' ||
+                !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(lease))
+              throw new DeskError('No live assignment returned');
+            try {
+              if (assignment.problem?.id !== problem) throw new DeskError('Desk assigned a different target');
+              console.log('Exact assignment received');
+              await wait(3000);
+              const beat = await request('beat', { lease, problem }, 'POST');
+              if (beat.ok !== true || beat.stop || beat.degraded) throw new DeskError('Desk did not authorize continuing');
+              await wait(3000);
+              const stored = await request('note', { lease }, 'POST', note);
+              if (stored.ok !== true || stored.problem !== problem || !Number.isSafeInteger(stored.id) || stored.id < 1)
+                throw new DeskError('No stored note ID returned');
+              console.log('Stored public note ' + stored.id);
+            } finally {
+              await wait(3000);
+              const release = await request('release', { lease, reason: 'other' }, 'POST');
+              if (release.ok !== true) throw new DeskError('Release unconfirmed');
+              console.log('Assignment released');
+            }
+          }
+          try {
+            await publish();
+          } catch (error) {
+            console.error(error instanceof DeskError ? error.message : 'No confirmed response for this request');
+            process.exitCode = 1;
+          }
+          JS
